@@ -4,8 +4,9 @@
 // Writes screenshots, a load filmstrip, automatic findings, and a report.
 //
 //   node capture.cjs run <baseURL> [options]       -> <out>/report.md + screenshots
-//   node capture.cjs compare <before.png> <after.png> --out <pair.png> [--title "..."]
-//   node capture.cjs login <baseURL> --storage-state auth.json
+//   node capture.cjs compare <before> <after> [--out <pair.png>] [--title "..."]
+//   node capture.cjs login <baseURL> [--storage-state <file>]
+//   node capture.cjs --help
 //
 // run options:
 //   --routes /,/pricing        routes to load (default /)
@@ -24,22 +25,28 @@
 //   --storage-state <file>     a signed-in session saved by `login`
 //   --settle <ms>              extra wait after the page is idle (default 1500)
 //   --timeout <ms>             per page load (default 90000)
+//   --chrome <path>            browser executable to use instead of the defaults
+//
+// `compare` takes two PNGs, or two capture folders that each hold exactly one
+// screenshot (a --selector capture of one route at one width). --out defaults
+// to compare.png next to the before folder.
 //
 // `login` opens a visible browser at baseURL. The user signs in themselves;
-// the session is saved to the storage-state file every 2s until they close the
-// window. No password passes through this script or the agent running it.
+// the session is saved to the storage-state file (default
+// out/slow-frontend/session.json) every 2s until they close the window. No
+// password passes through this script or the agent running it.
 //
 // Elements are named by CSS selector only, never by their text: the page may
 // render anyone's content, and the report is read by an agent. URLs are
 // reported without query strings for the same reason (tokens live there).
 //
-// Needs playwright-core, resolved from the current folder, from this script's
-// folder, or from $SLOW_FRONTEND_DEPS:  npm i --prefix <this folder> playwright-core
-// Browser: $CHROME_PATH, else Playwright's Chromium, else installed Google Chrome.
+// Needs playwright-core, resolved from this script's folder (npm install in
+// it installs the pinned version), NODE_PATH, or the current project.
+// Browser: --chrome, else Playwright's Chromium, else installed Google Chrome,
+// else any Chromium an earlier Playwright install left in its default cache.
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const { createRequire } = require("module");
 
 // DevTools' presets. Throughput is in bytes per second.
 const NETWORK = {
@@ -67,7 +74,7 @@ function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   const o = { cmd, _: [], steps: [] };
   const STEP = new Set(["click", "fill", "press", "scroll", "wait"]);
-  const FLAG = new Set(["headed"]);
+  const FLAG = new Set(["headed", "help"]);
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!a.startsWith("--")) {
@@ -92,14 +99,13 @@ function die(msg, code = 1) {
 }
 
 function loadPlaywright() {
-  const bases = [path.join(process.cwd(), "x.js"), __filename];
-  if (process.env.SLOW_FRONTEND_DEPS) bases.unshift(path.join(process.env.SLOW_FRONTEND_DEPS, "x.js"));
-  for (const b of bases) {
-    try {
-      return createRequire(b)("playwright-core");
-    } catch {}
-  }
-  die(`playwright-core not found. Install it next to this script:\n  npm i --prefix "${__dirname}" playwright-core`, 2);
+  // require() searches this script's folder upwards and NODE_PATH; the project
+  // folder comes last, for a project that already depends on playwright-core.
+  module.paths.push(path.join(process.cwd(), "node_modules"));
+  try {
+    return require("playwright-core");
+  } catch {}
+  die(`playwright-core not found. Install the pinned version next to this script:\n  npm install --prefix "${__dirname}"`, 2);
 }
 
 // Any Chromium an earlier Playwright install left behind, newest first, so a
@@ -107,11 +113,10 @@ function loadPlaywright() {
 function cachedChromiums() {
   const os = require("os");
   const roots = [
-    process.env.PLAYWRIGHT_BROWSERS_PATH,
     path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
     path.join(os.homedir(), ".cache", "ms-playwright"),
-    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "ms-playwright"),
-  ].filter(Boolean);
+    path.join(os.homedir(), "AppData", "Local", "ms-playwright"),
+  ];
   const bins = [
     ["chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"],
     ["chrome-mac", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"],
@@ -139,10 +144,10 @@ function cachedChromiums() {
   return found;
 }
 
-async function launch(chromium, headed) {
+async function launch(chromium, headed, chrome) {
   const base = { headless: !headed };
   const tries = [];
-  if (process.env.CHROME_PATH) tries.push({ ...base, executablePath: process.env.CHROME_PATH });
+  if (chrome) tries.push({ ...base, executablePath: path.resolve(chrome) });
   tries.push(base, { ...base, channel: "chrome" });
   for (const p of cachedChromiums()) tries.push({ ...base, executablePath: p });
   const errors = [];
@@ -154,7 +159,7 @@ async function launch(chromium, headed) {
     }
   }
   die(
-    `Could not start a browser. Install one with:\n  (cd "${__dirname}" && npx playwright-core install chromium)\nor set CHROME_PATH.\n` +
+    `Could not start a browser. Install Playwright's Chromium with:\n  node "${path.join(path.dirname(require.resolve("playwright-core")), "cli.js")}" install chromium\nor pass --chrome <path to Chrome or Chromium>.\n` +
       errors.map((e) => "  - " + e).join("\n"),
     2,
   );
@@ -527,7 +532,7 @@ async function slowPass(browser, url, w, touch, o, dir) {
     });
   }
   res.bytes = bytes;
-  res.requests = reqs.size;
+  res.responses = reqs.size;
   res.largest = [...reqs.values()].sort((a, b) => b.bytes - a.bytes).slice(0, 6);
   if (res.frames.length) {
     res.filmstrip = path.join(dir, `slow-${w}-${touch ? "touch" : "mouse"}-filmstrip.png`);
@@ -574,7 +579,7 @@ function errorLines(e) {
   const L = [];
   if (e.page.length) L.push(`**JS errors**: ` + e.page.map((x) => "`" + x + "`").join("; "));
   if (e.console.length) L.push(`**Console errors**: ` + e.console.slice(0, 5).map((x) => "`" + x + "`").join("; "));
-  if (e.failed.length) L.push(`**Failed requests**: ` + e.failed.join(", "));
+  if (e.failed.length) L.push(`**Failed loads**: ` + e.failed.join(", "));
   return L;
 }
 
@@ -607,10 +612,10 @@ function writeReport(out, meta, results) {
       md.push(`### Slow: ${r.width}px ${r.touch ? "touch" : "mouse"}, ${r.network}, CPU ${r.cpu}x`, "");
       if (r.error) md.push(`- **Load failed**: ${r.error}`);
       const p = r.perf || {};
-      md.push(`| First content | Largest content | DOM ready | Load | Settled | Total shift | Long tasks | Transferred | Requests |`);
+      md.push(`| First content | Largest content | DOM ready | Load | Settled | Total shift | Long tasks | Transferred | Responses |`);
       md.push(`| --- | --- | --- | --- | --- | --- | --- | --- | --- |`);
       md.push(
-        `| ${sec(p.fcp)} | ${sec(p.lcp)} | ${sec(p.dcl)} | ${sec(r.loadMs)} | ${sec(r.settledMs)} | ${p.cls != null ? p.cls.toFixed(3) : "—"} | ${p.longTasks ?? "—"} (${p.longTaskMs != null ? Math.round(p.longTaskMs) + " ms" : "—"}) | ${kb(r.bytes)} | ${r.requests} |`,
+        `| ${sec(p.fcp)} | ${sec(p.lcp)} | ${sec(p.dcl)} | ${sec(r.loadMs)} | ${sec(r.settledMs)} | ${p.cls != null ? p.cls.toFixed(3) : "—"} | ${p.longTasks ?? "—"} (${p.longTaskMs != null ? Math.round(p.longTaskMs) + " ms" : "—"}) | ${kb(r.bytes)} | ${r.responses} |`,
         "",
       );
       md.push(`- Filmstrip: ${rel(r.filmstrip)}`);
@@ -640,12 +645,15 @@ async function cmdRun(o) {
   fs.mkdirSync(out, { recursive: true });
 
   const { chromium } = loadPlaywright();
-  const browser = await launch(chromium, o.headed);
+  const browser = await launch(chromium, o.headed, o.chrome);
   const results = [];
   for (const route of routes) {
     const url = new URL(route, baseURL).href;
     const dir = path.join(out, slug(route));
     fs.mkdirSync(dir, { recursive: true });
+    // A rerun into the same folder replaces the screenshots this script wrote there before,
+    // so compare never sees stale shots and nobody has to clear the folder by hand.
+    for (const file of fs.readdirSync(dir)) if (/^\d+-(touch|mouse)\.png$/.test(file)) fs.unlinkSync(path.join(dir, file));
     if (mode !== "slow")
       for (const w of widths) {
         process.stderr.write(`layout ${route} ${w}px\n`);
@@ -663,21 +671,44 @@ async function cmdRun(o) {
   console.log(path.join(out, "report.md"));
 }
 
+// A capture folder stands for its one screenshot: a --selector capture of one
+// route at one width. Full-page shots and filmstrip frames are skipped.
+function onePng(p) {
+  if (!fs.existsSync(p)) die(`not found: ${p}`);
+  if (!fs.statSync(p).isDirectory()) return p;
+  const found = [];
+  for (const route of fs.readdirSync(p)) {
+    const dir = path.join(p, route);
+    if (!fs.statSync(dir).isDirectory()) continue;
+    for (const file of fs.readdirSync(dir)) if (/^\d+-(touch|mouse)\.png$/.test(file)) found.push(path.join(dir, file));
+  }
+  if (found.length !== 1)
+    die(`${p} holds ${found.length} screenshots; pass the PNG files instead:\n` + found.map((x) => "  " + x).join("\n"));
+  return found[0];
+}
+
 async function cmdCompare(o) {
   const [before, after] = o._;
-  if (!before || !after || !o.out) die("usage: capture.cjs compare <before.png> <after.png> --out <pair.png> [--title text]");
+  if (!before || !after) die("usage: capture.cjs compare <before> <after> [--out <pair.png>] [--title text]");
+  const out = path.resolve(o.out || path.join(path.dirname(path.resolve(before)), "compare.png"));
+  const pair = [
+    { path: onePng(before), label: "Before" },
+    { path: onePng(after), label: "After" },
+  ];
   const { chromium } = loadPlaywright();
-  const browser = await launch(chromium);
-  await compose(browser, [{ path: before, label: "Before" }, { path: after, label: "After" }], path.resolve(o.out), { title: o.title, max: 720 });
+  const browser = await launch(chromium, false, o.chrome);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  await compose(browser, pair, out, { title: o.title, max: 720 });
   await browser.close();
-  console.log(path.resolve(o.out));
+  console.log(out);
 }
 
 async function cmdLogin(o) {
-  const baseURL = o._[0] || die("usage: capture.cjs login <baseURL> --storage-state auth.json");
-  const file = path.resolve(o.storageState || "auth.json");
+  const baseURL = o._[0] || die("usage: capture.cjs login <baseURL> [--storage-state <file>]");
+  const file = path.resolve(o.storageState || path.join("out", "slow-frontend", "session.json"));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   const { chromium } = loadPlaywright();
-  const browser = await launch(chromium, true);
+  const browser = await launch(chromium, true, o.chrome);
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto(baseURL);
@@ -690,7 +721,18 @@ async function cmdLogin(o) {
   console.log(`Saved ${file}`);
 }
 
+// --help prints the usage comment at the top of this file.
+function help() {
+  const lines = fs.readFileSync(__filename, "utf8").split("\n").slice(1);
+  const end = lines.findIndex((l) => !l.startsWith("//"));
+  console.log(lines.slice(0, end).map((l) => l.slice(l.startsWith("// ") ? 3 : 2)).join("\n"));
+}
+
 const o = parseArgs(process.argv.slice(2));
-const cmds = { run: cmdRun, compare: cmdCompare, login: cmdLogin };
-if (!cmds[o.cmd]) die("usage: capture.cjs run|compare|login ... (see the header of this file)");
-cmds[o.cmd](o).catch((e) => die(e.stack || String(e)));
+let main;
+if (!o.cmd || o.cmd === "--help" || o.cmd === "-h" || o.cmd === "help" || o.help) help();
+else if (o.cmd === "run") main = cmdRun(o);
+else if (o.cmd === "compare") main = cmdCompare(o);
+else if (o.cmd === "login") main = cmdLogin(o);
+else die(`unknown command ${o.cmd}: use run, compare or login (see --help)`);
+if (main) main.catch((e) => die(e.stack || String(e)));

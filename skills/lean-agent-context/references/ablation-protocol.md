@@ -12,6 +12,7 @@ How to run Phase 3 so that the result means something. Each section closes one w
 7. Blind grading
 8. Aggregating and deciding
 9. Pitfalls checklist
+10. Scorecard template
 
 ---
 
@@ -84,9 +85,9 @@ All conditions start from the same code commit (the task's base). Only the text 
 
 ```bash
 BASE=<task base commit>
+mkdir snapshots/A snapshots/B snapshots/C   # new, empty directories
 for C in A B C; do
-  rm -rf snapshots/$C && mkdir -p snapshots/$C
-  git -C <repo> archive "$BASE" | tar -x -C snapshots/$C   # tree only, no history
+  git -C <repo> archive "$BASE" | tar -x -C "snapshots/$C"   # tree only, no history
 done
 # Now edit the text files in each snapshot so they match its condition:
 #   A: the Phase-2 output text (copy those files over the base's versions)
@@ -98,7 +99,7 @@ for C in A B C; do
 done
 ```
 
-`git archive` exports a tree without history, so an agent can't run `git log -p` and find the deleted docs. The commit message and author are the same in every condition, so they reveal nothing.
+If a snapshot directory is left over from an earlier attempt, move it aside instead of extracting over it: stale files would survive. `git archive` exports a tree without history, so an agent can't run `git log -p` and find the deleted docs. The commit message and author are the same in every condition, so they reveal nothing.
 
 **Check that the only difference is the text:**
 
@@ -120,18 +121,12 @@ Hold user-level and machine-level context constant. These leak into every condit
 - MCP servers that bring in their own instructions
 - global Cursor or Copilot rules, if you are testing those tools
 
-For Claude Code, a headless run along these lines works. Check `claude --help` for the version you have:
-
-```bash
-cd runs/$T/$C/rep-$N/repo
-claude -p "$(cat ../../../../../tasks/$T/prompt.md)" \
-  --model <model> \
-  --setting-sources project \
-  --strict-mcp-config \
-  --output-format stream-json --verbose \
-  --permission-mode acceptEdits \
-  > ../transcript.jsonl
-```
+For Claude Code, start a headless (print-mode) run from inside `runs/<T>/<C>/rep-<N>/repo`, pass the text of `tasks/<T>/prompt.md` as the prompt, and save stdout to `../transcript.jsonl`. These options matter; check the CLI's help for the version you have:
+- the pinned agent model, the same for every run
+- `--setting-sources project`: no user-level settings
+- `--strict-mcp-config`: only the MCP servers you configure for the run
+- `--output-format stream-json --verbose`: a transcript that `audit_transcripts.py` can read
+- `--permission-mode acceptEdits`: no prompts that would stall a headless run
 
 `--setting-sources project` leaves out user-level settings. If you need to isolate further, point `CLAUDE_CONFIG_DIR` at an empty directory for the run, or use `--bare`. If you can't fully turn user-level context off, keep it identical across all runs and **write that down in Limits**.
 
@@ -144,7 +139,7 @@ Write `meta.json` for each run with the model, flags, start and end time, and to
 ## 6. Leak audit
 
 ```bash
-python <skill-dir>/scripts/audit_transcripts.py \
+python3 scripts/audit_transcripts.py \
   --runs <workspace>/runs \
   --inventory <workspace>/inventory.json \
   --forbid <workspace>/tasks \
@@ -166,8 +161,9 @@ Always-loaded files (root AGENTS.md/CLAUDE.md, `alwaysApply` rules, skill descri
 ## 7. Blind grading
 
 ```bash
-python <skill-dir>/scripts/blind.py \
+python3 scripts/blind.py \
   --runs <workspace>/runs \
+  --snapshots <workspace>/snapshots \
   --inventory <workspace>/inventory.json \
   --out <workspace>/blind \
   --key <workspace>/sealed/key.json \
@@ -176,7 +172,7 @@ python <skill-dir>/scripts/blind.py \
 ```
 
 Each bundle `blind/<id>/` holds:
-- `diff.patch`: the run's changes against its snapshot commit, with edits to agent-facing text files removed. A run that edits AGENTS.md would otherwise show which condition it came from.
+- `diff.patch`: the run's changes against its untouched snapshot (so keep `snapshots/` read-only once runs start), with edits to agent-facing text files removed. A run that edits AGENTS.md would otherwise show which condition it came from.
 - `artifacts/`: build outputs that match `--artifact`, if any
 - no transcript, no timing, no notes from the agent
 
@@ -222,3 +218,41 @@ With 3 replicates per cell, all you can say is "a large effect was or was not se
 - [ ] Judge model is different from the agent model
 - [ ] Scores recorded before the key was opened
 - [ ] Rule applied as written; any disagreement noted in the report, not acted on
+
+## 10. Scorecard template
+
+Write `scorecard.md` in the workspace with this structure:
+
+```markdown
+# Lean agent context report: <repo>
+
+## Summary
+<2–4 sentences: what was removed, what checks replaced it, what the ablation decided>
+
+## Scorecard
+| Condition | Always-loaded tokens | On-demand tokens | Median score (range) | Probe pass rate | Mean tokens/run | Mean time/run |
+|---|---|---|---|---|---|---|
+
+## Decision
+<the pre-registered rule, quoted; the outcome; what text is kept or dropped as a result>
+
+## Never opened
+<on-demand files and skills with 0 opens in every run: strong candidates for deletion. List always-loaded files separately: being "never opened" means nothing for them, so judge them by the ablation result>
+
+## Where text helped or hurt
+<specific moments from the transcripts, e.g. "In 2/3 runs under A the agent followed the stale 'use axios' line and failed probe P3"; "the migrations skill led to the reversible-migration pattern in 3/3 runs">
+
+## Before → after
+| | Files | Bytes | Est. tokens (always / on-demand) |
+|---|---|---|---|
+| Before | | | |
+| After | | | |
+
+New checks (each with the claims it replaces):
+- <check> ← <claim ids>
+
+Stale claims found: <n>
+
+## Limits
+<number of tasks, replicates, judge model, leaked runs that were rerun, anything not measured. With n=3 only large effects show up, so say that plainly instead of calling a result significant>
+```
