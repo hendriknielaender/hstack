@@ -13,7 +13,7 @@ Each entry gives what you see, the usual cause, and the fix that removes the cau
 **Page scrolls sideways / content cut off at the right edge.**
 Cause: a fixed `width` or `min-width` wider than the phone, a long unbreakable string (URL, email, code), a wide table or `pre`, a `100vw` element plus a scrollbar, or negative margins on a full-bleed section.
 Fix: `max-width: 100%` and `min-width: 0` on flex and grid children, `overflow-wrap: anywhere` on user text, wrap tables in their own `overflow-x: auto` container, `width: 100%` instead of `100vw`.
-Not this: `overflow-x: hidden` on `html` or `body`. The script still reports overflow when the root hides it.
+Not this: `overflow-x: hidden` on `html` or `body`. The script still reports overflow when the root hides it. Removing such a band-aid exposes everything else that overflows: fix those too.
 
 **Layout gets cramped or collapses between breakpoints** (768 and 1024 are the usual victims: too narrow for desktop, too wide for mobile).
 Cause: breakpoints tuned for 375 and 1440 only, or fixed column counts.
@@ -87,11 +87,11 @@ Fix: correctly sized responsive images (`srcset`/`sizes`, AVIF or WebP), `loadin
 Fix: immediate pressed and pending state (disable and show progress), optimistic updates where safe, and timeouts with a retry message instead of an endless spinner.
 
 **Errors that only happen slowly**: race conditions where code assumes data or a script has arrived, or timeouts.
-Check the report's JS errors and failed requests for the slow pass. They often differ from the fast pass.
+Check the report's JS errors and failed loads for the slow pass. They often differ from the fast pass.
 
 ## Everywhere
 
-- JS errors and failed requests (4xx/5xx) in the report, at any width.
+- JS errors and failed loads (4xx/5xx) in the report, at any width.
 - Missing viewport meta: phones render a zoomed-out desktop page.
 - Focus is invisible or lands behind an overlay when using the keyboard (tablet users with keyboards hit this too).
 - Contrast drops on light-on-image hero text when the image is slow to arrive. Check early filmstrip frames, since the text may render white on white.
