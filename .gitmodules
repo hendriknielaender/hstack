@@ -1,0 +1,4 @@
+[submodule "vendor/tstack"]
+	path = vendor/tstack
+	url = https://github.com/t3dotgg/tstack.git
+	branch = main
