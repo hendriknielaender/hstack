@@ -19,7 +19,7 @@ Some skills in `skills/` are symlinks into upstream repos linked as git submodul
 | Submodule | Upstream | Skills |
 |-----------|----------|--------|
 | `vendor/tstack` | [t3dotgg/tstack](https://github.com/t3dotgg/tstack) | babysit-pr, catch-up, council, file-pr, full-send, full-stop, leaving-pr-comments, modernize, sol-loop, takeover |
-| `vendor/cursor-plugins` | [cursor/plugins](https://github.com/cursor/plugins) (pstack) | typescript-best-practices |
+| `vendor/cursor-plugins` | [cursor/plugins](https://github.com/cursor/plugins) (pstack) | typescript-best-practices, principle-type-system-discipline, principle-boundary-discipline |
 
 See the [tstack README](https://github.com/t3dotgg/tstack#readme) for which tstack skills depend on each other and what they need (`gh`, `python3`, other-provider models).
 
