@@ -2,3 +2,7 @@
 	path = vendor/tstack
 	url = https://github.com/t3dotgg/tstack.git
 	branch = main
+[submodule "vendor/cursor-plugins"]
+	path = vendor/cursor-plugins
+	url = https://github.com/cursor/plugins.git
+	branch = main
